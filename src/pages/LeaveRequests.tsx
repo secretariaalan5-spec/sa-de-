@@ -1,15 +1,19 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '@/integrations/supabase/untyped-client';
 import { useDataSubscription } from '@/hooks/useDataSubscription';
 import { useAuthContext } from '@/contexts/AuthContext';
 import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { toast } from 'sonner';
-import { Plus, CalendarOff, Check, Clock, CheckCircle2, XCircle, AlertTriangle, Tag, MapPin, RotateCcw } from 'lucide-react';
+import { Plus, CalendarOff, AlertTriangle, MapPin, RotateCcw, Lock, List, LayoutGrid } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import LeaveRequestForm from '@/components/leave/LeaveRequestForm';
+import BlackoutPeriodsDialog from '@/components/leave/BlackoutPeriodsDialog';
+import LeaveCalendarView from '@/components/leave/LeaveCalendarView';
 import { ResponsiveDialog } from '@/components/ui/responsive-dialog';
+import { BlackoutPeriod, findBlackout, findConflictingDates, getLocalTodayStr } from '@/lib/leave-blackouts';
 
 interface LeaveReq {
   id: string;
@@ -55,6 +59,10 @@ export default function LeaveRequests() {
   const [cancellingRequest, setCancellingRequest] = useState<LeaveReq | null>(null);
   const [cancellationReason, setCancellationReason] = useState('');
   const [cancellingLoading, setCancellingLoading] = useState(false);
+  const [blackouts, setBlackouts] = useState<BlackoutPeriod[]>([]);
+  const [blackoutOpen, setBlackoutOpen] = useState(false);
+  const [viewMode, setViewMode] = useState<'list' | 'calendar'>('list');
+  const [initialRequestDates, setInitialRequestDates] = useState<string[]>([]);
 
   const canRequest = isAdmin || isManager;
   const canApprove = isAdmin || isChief;
@@ -75,7 +83,7 @@ export default function LeaveRequests() {
     return totalCredits - pendingDays;
   };
 
-  const load = async () => {
+  const load = useCallback(async () => {
     const teamId = roleInfo?.team_id;
     if (!teamId) return;
 
@@ -93,7 +101,7 @@ export default function LeaveRequests() {
       employeesQuery = employeesQuery.eq('unit_id', roleInfo.unit_id);
     }
 
-    const [r, e, s, c, p, cats, us] = await Promise.all([
+    const [r, e, s, c, p, cats, us, bl] = await Promise.all([
       supabase.from('leave_requests').select('*').eq('team_id', teamId).order('created_at', { ascending: false }).limit(300),
       employeesQuery,
       supabase.from('schedules').select('employee_id, date').eq('team_id', teamId).limit(500),
@@ -101,6 +109,7 @@ export default function LeaveRequests() {
       supabase.from('profiles').select('user_id, display_name'),
       supabase.from('categories').select('id, name, color').eq('team_id', teamId),
       supabase.from('units').select('id, name').eq('team_id', teamId),
+      supabase.from('leave_blackout_periods').select('id, start_date, end_date, reason, active').eq('team_id', teamId).order('start_date'),
     ]);
 
     setRequests(r.data ?? []);
@@ -110,12 +119,20 @@ export default function LeaveRequests() {
     setProfiles(p.data ?? []);
     setCategories(cats.data ?? []);
     setUnits(us.data ?? []);
-  };
+    setBlackouts(bl.data ?? []);
+  }, [roleInfo?.team_id, isChief, isAdmin, isRH, roleInfo?.category_ids, isManager, roleInfo?.unit_id]);
 
-  useEffect(() => { load(); }, [roleInfo?.team_id]);
-  useDataSubscription(['leave_requests', 'employees', 'schedules', 'leave_credits'], load);
+  useEffect(() => { load(); }, [load]);
+  useDataSubscription(['leave_requests', 'employees', 'schedules', 'leave_credits', 'leave_blackout_periods'], load);
 
   const handleRequest = async (empId: string, leaveDates: string[], obs: string, isShortNotice: boolean) => {
+    const blockedDate = leaveDates.find(d => findBlackout(blackouts, d));
+    if (blockedDate) {
+      const period = findBlackout(blackouts, blockedDate)!;
+      toast.error(`${new Date(blockedDate + 'T12:00:00').toLocaleDateString('pt-BR')} está bloqueado: ${period.reason}.`);
+      return;
+    }
+
     const conflictDates = leaveDates.filter(d => schedules.some(s => s.employee_id === empId && s.date === d));
     if (conflictDates.length > 0) {
       const formatted = conflictDates.map(d => new Date(d + 'T12:00:00').toLocaleDateString('pt-BR')).join(', ');
@@ -151,7 +168,7 @@ export default function LeaveRequests() {
     });
 
     if (error) { toast.error(error.message || 'Erro ao solicitar folga.'); return; }
-    const hasPast = leaveDates.some(d => d < new Date().toISOString().split('T')[0]);
+    const hasPast = leaveDates.some(d => d < getLocalTodayStr());
     toast.success(
       hasPast
         ? 'Pedido de folga retroativa enviado com sucesso!'
@@ -160,6 +177,7 @@ export default function LeaveRequests() {
           : 'Pedido de folga enviado com sucesso!'
     );
     setOpen(false);
+    setInitialRequestDates([]);
     load();
   };
 
@@ -168,6 +186,14 @@ export default function LeaveRequests() {
     if (status === 'approved') {
       const req = requests.find(r => r.id === id);
       if (req) {
+        const blocked = findConflictingDates(blackouts, req.leave_dates ?? []);
+        if (blocked.length > 0) {
+          const first = blocked[0];
+          toast.error(
+            `Não é possível aprovar: ${new Date(first.date + 'T12:00:00').toLocaleDateString('pt-BR')} está bloqueado (${first.period.reason}).`
+          );
+          return;
+        }
         const totalCreds = getTotalCredits(req.employee_id);
         if (totalCreds < req.days_requested) {
           toast.error(`Não é possível aprovar: saldo insuficiente (${totalCreds} crédito(s), necessário: ${req.days_requested}).`);
@@ -181,7 +207,7 @@ export default function LeaveRequests() {
       const { data: { user } } = await supabase.auth.getUser();
       const { error } = await supabase
         .from('leave_requests')
-        .update({ status, decided_by: user?.id ?? null, decided_at: new Date().toISOString() } as any)
+        .update({ status, decided_by: user?.id ?? null, decided_at: new Date().toISOString() })
         .eq('id', id);
 
       if (error) { toast.error(error.message || 'Erro ao processar decisão.'); return; }
@@ -215,8 +241,9 @@ export default function LeaveRequests() {
       setCancellingRequest(null);
       setCancellationReason('');
       load();
-    } catch (err: any) {
-      toast.error('Erro ao cancelar folga: ' + (err.message || ''));
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : '';
+      toast.error('Erro ao cancelar folga: ' + message);
     } finally {
       setCancellingLoading(false);
     }
@@ -239,6 +266,13 @@ export default function LeaveRequests() {
     cancelled: activeRequests.filter(r => r.status === 'cancelled').length,
   };
 
+  const todayStr = getLocalTodayStr();
+  const conflictCount = activeRequests.filter(
+    r =>
+      (r.status === 'pending' || r.status === 'approved') &&
+      findConflictingDates(blackouts, r.leave_dates ?? []).length > 0
+  ).length;
+
   const roleDescription = isRH
     ? 'Visualização de todos os pedidos'
     : isManager ? 'Solicite folgas para profissionais da sua unidade'
@@ -252,13 +286,85 @@ export default function LeaveRequests() {
           <h1 className="text-2xl font-bold">Pedidos de Folga</h1>
           <p className="text-muted-foreground text-sm">{roleDescription}</p>
         </div>
-        {canRequest && (
-          <Button className="gap-2" onClick={() => setOpen(true)}>
-            <Plus size={16} /> Solicitar Folga
-          </Button>
-        )}
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex bg-muted rounded-lg p-0.5" role="group" aria-label="Alternar visualização">
+            <button
+              type="button"
+              onClick={() => setViewMode('list')}
+              className={cn('view-toggle-btn px-3 py-1.5 flex items-center gap-1.5 text-xs', viewMode === 'list' && 'active')}
+              aria-label="Visualização em lista"
+            >
+              <List size={14} /> Lista
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('calendar')}
+              className={cn('view-toggle-btn px-3 py-1.5 flex items-center gap-1.5 text-xs', viewMode === 'calendar' && 'active')}
+              aria-label="Visualização em calendário"
+            >
+              <LayoutGrid size={14} /> Calendário
+            </button>
+          </div>
+          {isAdmin && (
+            <Button variant="outline" className="gap-2" onClick={() => setBlackoutOpen(true)}>
+              <Lock size={16} /> Bloquear Datas
+              {conflictCount > 0 && (
+                <Badge
+                  variant="destructive"
+                  className="ml-0.5 h-5 min-w-[20px] px-1.5 text-[10px] font-bold rounded-full"
+                >
+                  {conflictCount}
+                </Badge>
+              )}
+            </Button>
+          )}
+          {canRequest && (
+            <Button
+              className="gap-2"
+              onClick={() => {
+                setInitialRequestDates([]);
+                setOpen(true);
+              }}
+            >
+              <Plus size={16} /> Solicitar Folga
+            </Button>
+          )}
+        </div>
       </div>
 
+      {/* Aviso de períodos bloqueados ativos */}
+      {blackouts.filter(b => b.active && b.end_date >= todayStr).map(b => (
+        <div key={b.id} className="flex items-center gap-2 rounded-xl border border-rose-500/20 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">
+          <Lock size={14} className="shrink-0" />
+          <span>
+            <b>{b.reason}:</b> folgas bloqueadas de {new Date(b.start_date + 'T12:00:00').toLocaleDateString('pt-BR')} a {new Date(b.end_date + 'T12:00:00').toLocaleDateString('pt-BR')}.
+          </span>
+        </div>
+      ))}
+
+      {viewMode === 'calendar' ? (
+        <LeaveCalendarView
+          requests={activeRequests}
+          employees={employees}
+          categories={categories}
+          units={units}
+          periods={blackouts}
+          canApprove={canApprove}
+          canRequest={canRequest}
+          decidingId={decidingId}
+          getTotalCredits={getTotalCredits}
+          onApprove={(id) => handleDecision(id, 'approved')}
+          onReject={(id) => handleDecision(id, 'rejected')}
+          onCancelApproved={(req, reason) => {
+            setCancellingRequest(req);
+            setCancellationReason(reason ?? '');
+          }}
+          onRequestForDate={(dateStr) => {
+            setInitialRequestDates([dateStr]);
+            setOpen(true);
+          }}
+        />
+      ) : (<>
       {/* Summary Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         {[
@@ -305,6 +411,11 @@ export default function LeaveRequests() {
                 const catColor = getCategoryColor(categories, cat);
                 const initials = empName.split(' ').slice(0, 2).map(w => w[0]).join('').toUpperCase();
                 const empTotalCredits = getTotalCredits(req.employee_id);
+                const cardBlackouts =
+                  req.status === 'pending' || req.status === 'approved'
+                    ? findConflictingDates(blackouts, req.leave_dates ?? [])
+                    : [];
+                const hasBlackoutConflict = cardBlackouts.length > 0;
 
                 const statusStyle = req.status === 'approved'
                   ? { label: 'Aprovado', bg: 'bg-white/90 text-emerald-700' }
@@ -366,9 +477,15 @@ export default function LeaveRequests() {
                       </div>
                     </div>
 
-                    {/* ── Short-notice / observations ────────────────────────────────────── */}
-                    {(req.is_short_notice || req.observations) && (
+                    {/* ── Short-notice / blackout conflict / observations ────────────────────────────────────── */}
+                    {(hasBlackoutConflict || req.is_short_notice || req.observations) && (
                       <div className="space-y-2 mt-1">
+                        {hasBlackoutConflict && (
+                          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/20 mr-1.5">
+                            <Lock size={11} className="shrink-0" />
+                            <span>Bloqueio ativo: {cardBlackouts[0].period.reason}</span>
+                          </div>
+                        )}
                         {req.is_short_notice && (
                           req.leave_dates?.some(d => d < (req.created_at ? req.created_at.split('T')[0] : '')) ? (
                             <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-purple-500/10 text-purple-800 dark:text-purple-300 border border-purple-500/20">
@@ -442,9 +559,15 @@ export default function LeaveRequests() {
                           <Button
                             size="sm"
                             className="h-auto min-h-[44px] lg:min-h-8 px-4 text-xs font-bold bg-black text-white hover:bg-black/80 shadow-sm transition-colors cursor-pointer disabled:cursor-not-allowed"
-                            disabled={!!decidingId || empTotalCredits < req.days_requested}
+                            disabled={!!decidingId || empTotalCredits < req.days_requested || hasBlackoutConflict}
                             onClick={() => handleDecision(req.id, 'approved')}
-                            title={empTotalCredits < req.days_requested ? 'Saldo de créditos insuficiente' : 'Aprovar folga'}
+                            title={
+                              hasBlackoutConflict
+                                ? `Data bloqueada: ${cardBlackouts[0].period.reason}`
+                                : empTotalCredits < req.days_requested
+                                ? 'Saldo de créditos insuficiente'
+                                : 'Aprovar folga'
+                            }
                           >
                             {decidingId === req.id ? '...' : 'Aprovar'}
                           </Button>
@@ -476,11 +599,33 @@ export default function LeaveRequests() {
           )}
         </TabsContent>
       </Tabs>
+      </>)}
+
+      <BlackoutPeriodsDialog
+        open={blackoutOpen}
+        onOpenChange={setBlackoutOpen}
+        teamId={roleInfo?.team_id}
+        periods={blackouts}
+        requests={activeRequests}
+        getEmployeeName={(id) => getEmployee(id)?.name ?? '—'}
+        getEmployeeUnit={(id) => getUnitName(getEmployee(id)?.unit_id ?? null)}
+        onChanged={load}
+        onReject={(id) => handleDecision(id, 'rejected')}
+        onCancelApproved={(req, reason) => {
+          setBlackoutOpen(false);
+          setCancellingRequest(req);
+          setCancellationReason(reason);
+        }}
+        busyId={decidingId}
+      />
 
       {/* Leave Request Dialog */}
       <ResponsiveDialog 
         open={open} 
-        onOpenChange={setOpen}
+        onOpenChange={(isOpen) => {
+          setOpen(isOpen);
+          if (!isOpen) setInitialRequestDates([]);
+        }}
         title="Solicitar Folga"
         description="Selecione os dias desejados no calendário."
       >
@@ -489,8 +634,13 @@ export default function LeaveRequests() {
           categories={categories}
           units={units}
           getBalance={getBalance}
+          blackouts={blackouts}
+          initialDates={initialRequestDates}
           onSubmit={handleRequest}
-          onCancel={() => setOpen(false)}
+          onCancel={() => {
+            setOpen(false);
+            setInitialRequestDates([]);
+          }}
         />
       </ResponsiveDialog>
 

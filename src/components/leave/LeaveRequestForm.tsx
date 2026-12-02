@@ -1,14 +1,14 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Input } from '@/components/ui/input';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover';
 import { Command, CommandInput, CommandList, CommandEmpty, CommandGroup, CommandItem } from '@/components/ui/command';
-import { ChevronLeft, ChevronRight, AlertTriangle, Check, ChevronsUpDown, MapPin, Tag } from 'lucide-react';
+import { ChevronLeft, ChevronRight, AlertTriangle, Check, ChevronsUpDown, MapPin, Tag, Lock } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { BlackoutPeriod, findBlackout, getLocalTodayStr } from '@/lib/leave-blackouts';
 
 interface Employee {
   id: string;
@@ -25,18 +25,45 @@ interface Props {
   categories: Category[];
   units: Unit[];
   getBalance: (empId: string) => number;
+  blackouts?: BlackoutPeriod[];
+  initialDates?: string[];
   onSubmit: (empId: string, dates: string[], obs: string, isShortNotice: boolean) => Promise<void>;
   onCancel: () => void;
 }
 
-export default function LeaveRequestForm({ employees, categories, units, getBalance, onSubmit, onCancel }: Props) {
+export default function LeaveRequestForm({ employees, categories, units, getBalance, blackouts = [], initialDates = [], onSubmit, onCancel }: Props) {
   const [empId, setEmpId] = useState('');
   const [openCombobox, setOpenCombobox] = useState(false);
   const [obs, setObs] = useState('');
-  const [selectedDates, setSelectedDates] = useState<string[]>([]);
-  const [currentDate, setCurrentDate] = useState(new Date());
+  const [selectedDates, setSelectedDates] = useState<string[]>(() =>
+    initialDates.filter((d) => !findBlackout(blackouts, d))
+  );
+  const [currentDate, setCurrentDate] = useState(() => {
+    if (initialDates.length > 0) {
+      const [y, m] = initialDates[0].split('-').map(Number);
+      if (y && m) return new Date(y, m - 1, 1);
+    }
+    return new Date();
+  });
   const [submitting, setSubmitting] = useState(false);
   const [acceptedTerm, setAcceptedTerm] = useState(false);
+
+  const blackoutsRef = useRef(blackouts);
+  blackoutsRef.current = blackouts;
+  const initialDatesKey = initialDates.join(',');
+
+  useEffect(() => {
+    if (!initialDatesKey) return;
+    const dates = initialDatesKey.split(',');
+    const allowed = dates.filter((d) => !findBlackout(blackoutsRef.current, d));
+    setSelectedDates(allowed);
+    const [y, m] = dates[0].split('-').map(Number);
+    if (y && m) setCurrentDate(new Date(y, m - 1, 1));
+  }, [initialDatesKey]);
+
+  useEffect(() => {
+    setSelectedDates((prev) => prev.filter((d) => !findBlackout(blackouts, d)));
+  }, [blackouts]);
 
   const year = currentDate.getFullYear();
   const month = currentDate.getMonth();
@@ -56,18 +83,18 @@ export default function LeaveRequestForm({ employees, categories, units, getBala
   const getDateStr = (day: number) =>
     `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 
+  // Períodos bloqueados ativos que tocam o mês exibido
+  const monthStart = getDateStr(1);
+  const monthEnd = getDateStr(daysInMonth);
+  const monthBlackouts = blackouts.filter(b => b.active && b.start_date <= monthEnd && b.end_date >= monthStart);
+
   const today = new Date();
   const isToday = (day: number) =>
     day === today.getDate() && month === today.getMonth() && year === today.getFullYear();
 
   const minAdvanceDate = new Date();
   minAdvanceDate.setDate(minAdvanceDate.getDate() + 7);
-  const minAdvanceDateStr = minAdvanceDate.toISOString().split('T')[0];
-
-  const getLocalTodayStr = () => {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  };
+  const minAdvanceDateStr = getLocalTodayStr(minAdvanceDate);
 
   const todayStr = getLocalTodayStr();
   const isPast = (day: number) => getDateStr(day) < todayStr;
@@ -81,6 +108,7 @@ export default function LeaveRequestForm({ employees, categories, units, getBala
 
   const handleDayClick = (day: number) => {
     const dateStr = getDateStr(day);
+    if (findBlackout(blackouts, dateStr)) return;
     
     setSelectedDates(prev => {
       if (prev.includes(dateStr)) {
@@ -108,6 +136,7 @@ export default function LeaveRequestForm({ employees, categories, units, getBala
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!empId || selectedDates.length === 0) return;
+    if (selectedDates.some((d) => findBlackout(blackouts, d))) return;
     
     if (hasShortNoticeDates) {
       if (obs.trim().length < 5) return; // Need justification
@@ -163,8 +192,17 @@ export default function LeaveRequestForm({ employees, categories, units, getBala
                         key={e.id}
                         value={`${e.name} ${cat} ${unit}`}
                         onSelect={() => {
+                          const nextBal = getBalance(e.id);
+                          if (!empId && initialDates.length > 0) {
+                            setSelectedDates(
+                              initialDates
+                                .filter((d) => !findBlackout(blackouts, d))
+                                .slice(0, Math.max(0, Math.floor(nextBal)))
+                            );
+                          } else {
+                            setSelectedDates([]);
+                          }
                           setEmpId(e.id);
-                          setSelectedDates([]);
                           setOpenCombobox(false);
                         }}
                         style={{
@@ -294,9 +332,24 @@ export default function LeaveRequestForm({ employees, categories, units, getBala
             {calendarDays.map((day, i) => {
               if (day === null) return <div key={`e-${i}`} />;
               const dateStr = getDateStr(day);
+              const blocked = findBlackout(blackouts, dateStr);
               const isSelected = selectedDates.includes(dateStr);
               const pastDay = isPast(day);
               const shortNotice = !pastDay && isUnderMinAdvance(day);
+              if (blocked) {
+                return (
+                  <button
+                    key={day}
+                    type="button"
+                    disabled
+                    aria-disabled="true"
+                    className="h-9 rounded-md text-sm font-medium relative cursor-not-allowed bg-rose-500/10 text-rose-400 dark:text-rose-500/70 line-through border border-rose-500/20"
+                    title={`${day} — bloqueado: ${blocked.reason}`}
+                  >
+                    {day}
+                  </button>
+                );
+              }
               return (
                 <button
                   key={day}
@@ -317,6 +370,15 @@ export default function LeaveRequestForm({ employees, categories, units, getBala
               );
             })}
           </div>
+          {monthBlackouts.length > 0 && (
+            <div className="mt-3 flex items-start gap-2 rounded-lg bg-rose-500/10 border border-rose-500/20 p-2 text-[11px] text-rose-700 dark:text-rose-300">
+              <Lock size={13} className="shrink-0 mt-0.5" />
+              <span>
+                {monthBlackouts.map(b => `${b.reason} (${new Date(b.start_date + 'T12:00:00').toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })} a ${new Date(b.end_date + 'T12:00:00').toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })})`).join(' · ')}
+                {' '}— folgas indisponíveis nesses dias.
+              </span>
+            </div>
+          )}
         </div>
 
         {selectedDates.length > 0 && (
@@ -439,7 +501,13 @@ export default function LeaveRequestForm({ employees, categories, units, getBala
         <Button 
           type="submit" 
           className="flex-1" 
-          disabled={!empId || selectedDates.length === 0 || submitting || (hasShortNoticeDates && (!acceptedTerm || obs.trim().length < 5))}
+          disabled={
+            !empId ||
+            selectedDates.length === 0 ||
+            selectedDates.some((d) => findBlackout(blackouts, d)) ||
+            submitting ||
+            (hasShortNoticeDates && (!acceptedTerm || obs.trim().length < 5))
+          }
         >
           {submitting ? 'Enviando...' : `Solicitar ${selectedDates.length} dia(s)`}
         </Button>
