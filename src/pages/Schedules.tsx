@@ -10,7 +10,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
 import { Plus, CalendarDays, Trash2, ChevronLeft, ChevronRight, List, LayoutGrid, Sun, Moon, TrendingUp, Star, User, MapPin, Tag, Wallet, Check, ChevronsUpDown } from 'lucide-react';
-import { cn } from '@/lib/utils';
+import { cn, getCategoryChipStyle } from '@/lib/utils';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Input } from '@/components/ui/input';
 
@@ -383,13 +383,13 @@ export default function Schedules() {
               {daySchedules.slice(0, 2).map(s => {
                 const emp = employees.find(e => e.id === s.employee_id);
                 const firstName = (emp?.name ?? getEmpName(s.employee_id)).split(' ')[0];
+                const catColor = getCategoryColor(emp?.category_id ?? null);
+                const chipStyle = getCategoryChipStyle(catColor);
                 return (
                   <div
                     key={s.id}
-                    className={cn(
-                      'text-[8px] sm:text-[10px] px-1 sm:px-1.5 py-0.5 rounded truncate font-medium flex items-center justify-between gap-0.5',
-                      s.type === 'extra' ? 'bg-accent/15 text-accent' : 'bg-primary/10 text-primary'
-                    )}
+                    style={chipStyle}
+                    className="text-[8px] sm:text-[10px] px-1 sm:px-1.5 py-0.5 rounded truncate font-medium flex items-center justify-between gap-0.5"
                     title={`${emp?.name ?? getEmpName(s.employee_id)}${s.observations ? `\nObs: ${s.observations}` : ''}`}
                   >
                     <span className="truncate">{firstName}</span>
@@ -407,7 +407,7 @@ export default function Schedules() {
         );
       })}
     </div>
-  ), [calendarDays, month, year, schedules, holidays, selectedDayDetails, employees, activeEmployeeIds]);
+  ), [calendarDays, month, year, schedules, holidays, selectedDayDetails, employees, activeEmployeeIds, categories]);
 
   const memoizedList = useMemo(() => (
     <div className="overflow-x-auto">

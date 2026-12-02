@@ -18,7 +18,7 @@ import {
   Plus,
   RotateCcw,
 } from 'lucide-react';
-import { cn } from '@/lib/utils';
+import { cn, getCategoryChipStyle } from '@/lib/utils';
 import {
   BlackoutPeriod,
   BlackoutLeaveReq,
@@ -268,15 +268,24 @@ export default function LeaveCalendarView<T extends BlackoutLeaveReq>({
       </div>
 
       {/* Legenda discreta */}
-      <div className="flex items-center gap-4 flex-wrap text-[11px] text-muted-foreground px-1">
+      <div className="flex items-center gap-3 sm:gap-4 flex-wrap text-[11px] text-muted-foreground px-1">
+        {[...categories]
+          .sort((a, b) => a.name.localeCompare(b.name))
+          .map((c) => (
+            <span key={c.id} className="flex items-center gap-1.5">
+              <span
+                className="w-2.5 h-2.5 rounded-full shrink-0"
+                style={{ backgroundColor: c.color }}
+              />
+              {c.name}
+            </span>
+          ))}
         <span className="flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500/70" /> Aprovada
+          <span className="w-2.5 h-2.5 rounded-sm border border-dashed border-muted-foreground shrink-0" />
+          Pendente (tracejado)
         </span>
         <span className="flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-sm bg-amber-500/70" /> Pendente
-        </span>
-        <span className="flex items-center gap-1.5">
-          <Lock size={11} className="text-rose-600 dark:text-rose-400" /> Período bloqueado
+          <Lock size={11} className="text-rose-600 dark:text-rose-400 shrink-0" /> Período bloqueado
         </span>
       </div>
 
@@ -343,21 +352,24 @@ export default function LeaveCalendarView<T extends BlackoutLeaveReq>({
                 </div>
 
                 <div className="mt-0.5 space-y-0.5 overflow-hidden">
-                  {list.slice(0, 2).map(({ req, emp }) => (
-                    <div
-                      key={req.id}
-                      className={cn(
-                        'text-[8px] sm:text-[10px] px-1 sm:px-1.5 py-0.5 rounded truncate font-medium',
-                        req.status === 'approved'
-                          ? 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-300'
-                          : 'bg-amber-500/15 text-amber-800 dark:text-amber-300',
-                        blackout && 'ring-1 ring-rose-500/60'
-                      )}
-                      title={emp.name}
-                    >
-                      {emp.name.split(' ')[0]}
-                    </div>
-                  ))}
+                  {list.slice(0, 2).map(({ req, emp }) => {
+                    const catColor = getCatColor(emp.category_id);
+                    const chipStyle = getCategoryChipStyle(catColor);
+                    return (
+                      <div
+                        key={req.id}
+                        style={chipStyle}
+                        className={cn(
+                          'text-[8px] sm:text-[10px] px-1 sm:px-1.5 py-0.5 rounded truncate font-medium',
+                          req.status === 'pending' && 'opacity-80 border border-dashed border-current',
+                          blackout && 'ring-1 ring-rose-500/60'
+                        )}
+                        title={emp.name}
+                      >
+                        {emp.name.split(' ')[0]}
+                      </div>
+                    );
+                  })}
                   {list.length > 2 && (
                     <div className="text-[8px] sm:text-[10px] font-semibold text-primary bg-primary/10 group-hover:bg-primary/20 rounded py-0.5 text-center transition-colors">
                       +{list.length - 2}

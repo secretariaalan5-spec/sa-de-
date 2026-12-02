@@ -10,6 +10,7 @@ import {
 import LeaveRequestForm from '@/components/leave/LeaveRequestForm';
 import LeaveCalendarView from '@/components/leave/LeaveCalendarView';
 import BlackoutPeriodsDialog from '@/components/leave/BlackoutPeriodsDialog';
+import { getReadableCategoryColor, getCategoryChipStyle } from '@/lib/utils';
 
 // Polyfills necessários para Radix UI / cmdk em jsdom
 beforeEach(() => {
@@ -202,6 +203,17 @@ describe('LeaveCalendarView', () => {
     expect(blockedLabel.previousElementSibling).toHaveTextContent('12');
     expect(screen.getAllByLabelText('Bloqueado: Recesso de Final de Ano')).toHaveLength(12);
 
+    // Nomes no calendário usam a cor da categoria (e não verde/amarelo fixos)
+    const sueliChip = screen.getByTitle('MARIA SUELI DE OLIVEIRA');
+    expect(sueliChip).not.toHaveClass('bg-emerald-500/15');
+    expect(sueliChip).toHaveStyle({ color: '#2563eb' });
+    expect(sueliChip.style.borderLeft).toContain('2px solid');
+
+    const joseChips = screen.getAllByTitle('MARIA JOSE DA SILVA');
+    expect(joseChips[0]).not.toHaveClass('bg-amber-500/15');
+    expect(joseChips[0]).toHaveStyle({ color: '#16a34a' });
+    expect(joseChips[0]).toHaveClass('border-dashed');
+
     // Dia 22 possui ambos os pedidos e é bloqueado; clicar no dia abre Dialog de detalhes
     const dayCells = screen.getAllByRole('button').filter((el) => el.textContent?.startsWith('22'));
     fireEvent.click(dayCells[0]);
@@ -224,6 +236,28 @@ describe('LeaveCalendarView', () => {
     await waitFor(() => {
       expect(screen.getByText('Pendentes no mês')).toBeInTheDocument();
     });
+  });
+});
+
+describe('Utilitários de cor por categoria', () => {
+  it('preserva cores escuras, escurece cores claras para contraste e aplica fallback em inválidas', () => {
+    expect(getReadableCategoryColor('#6366f1')).toBe('#6366f1');
+    expect(getReadableCategoryColor('#fa2500')).toBe('#fa2500');
+    expect(getReadableCategoryColor('invalido')).toBe('#6366f1');
+
+    // Cores claras reais do sistema devem ser escurecidas mantendo o matiz
+    const cyan = getReadableCategoryColor('#64f2e1');
+    const sky = getReadableCategoryColor('#64c7f2');
+    const yellow = getReadableCategoryColor('#ccbe1e');
+    expect(cyan).not.toBe('#64f2e1');
+    expect(sky).not.toBe('#64c7f2');
+    expect(yellow).not.toBe('#ccbe1e');
+
+    // Estilo do chip usa fundo translúcido, borda esquerda original e texto legível
+    const style = getCategoryChipStyle('#64f2e1');
+    expect(style.backgroundColor).toBe('#64f2e120');
+    expect(style.borderLeft).toBe('2px solid #64f2e1');
+    expect(style.color).toBe(cyan);
   });
 });
 
