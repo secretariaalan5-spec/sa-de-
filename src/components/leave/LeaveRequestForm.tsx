@@ -92,6 +92,7 @@ export default function LeaveRequestForm({ employees, categories, units, getBala
   const isToday = (day: number) =>
     day === today.getDate() && month === today.getMonth() && year === today.getFullYear();
 
+  // Janela de 7 dias contando hoje (hoje até hoje + 6 exige justificativa; a partir de hoje + 7 é normal)
   const minAdvanceDate = new Date();
   minAdvanceDate.setDate(minAdvanceDate.getDate() + 7);
   const minAdvanceDateStr = getLocalTodayStr(minAdvanceDate);

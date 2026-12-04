@@ -51,3 +51,24 @@ export function findConflictingDates(
   }
   return conflicts;
 }
+
+/**
+ * Separa as datas solicitadas entre:
+ * - shortNotice: datas dentro da janela de 7 dias contando hoje (< hoje + 7), incluindo retroativas
+ * - regular: datas a partir de hoje + 7 (pedido normal)
+ */
+export function splitLeaveDatesByAdvance(
+  dates: string[],
+  refDate: Date = new Date()
+): { shortNotice: string[]; regular: string[]; minAdvanceDateStr: string } {
+  const minAdvanceDate = new Date(refDate);
+  minAdvanceDate.setDate(minAdvanceDate.getDate() + 7);
+  const minAdvanceDateStr = getLocalTodayStr(minAdvanceDate);
+  const sorted = [...dates].sort();
+  return {
+    shortNotice: sorted.filter((d) => d < minAdvanceDateStr),
+    regular: sorted.filter((d) => d >= minAdvanceDateStr),
+    minAdvanceDateStr,
+  };
+}
+

@@ -13,7 +13,7 @@ import LeaveRequestForm from '@/components/leave/LeaveRequestForm';
 import BlackoutPeriodsDialog from '@/components/leave/BlackoutPeriodsDialog';
 import LeaveCalendarView from '@/components/leave/LeaveCalendarView';
 import { ResponsiveDialog } from '@/components/ui/responsive-dialog';
-import { BlackoutPeriod, findBlackout, findConflictingDates, getLocalTodayStr } from '@/lib/leave-blackouts';
+import { BlackoutPeriod, findBlackout, findConflictingDates, getLocalTodayStr, splitLeaveDatesByAdvance } from '@/lib/leave-blackouts';
 
 interface LeaveReq {
   id: string;
@@ -155,26 +155,48 @@ export default function LeaveRequests() {
       return;
     }
 
+    const { shortNotice, regular } = splitLeaveDatesByAdvance(leaveDates);
     const { data: { user } } = await supabase.auth.getUser();
-    const { error } = await supabase.from('leave_requests').insert({
-      employee_id: empId,
-      leave_dates: leaveDates,
-      days_requested: leaveDates.length,
-      observations: obs || null,
-      team_id: roleInfo?.team_id,
-      requested_by: user?.id ?? null,
-      status: 'pending',
-      is_short_notice: isShortNotice,
-    });
+
+    const rowsToInsert = [
+      ...(shortNotice.length > 0
+        ? [{
+            employee_id: empId,
+            leave_dates: shortNotice,
+            days_requested: shortNotice.length,
+            observations: obs || null,
+            team_id: roleInfo?.team_id,
+            requested_by: user?.id ?? null,
+            status: 'pending',
+            is_short_notice: true,
+          }]
+        : []),
+      ...(regular.length > 0
+        ? [{
+            employee_id: empId,
+            leave_dates: regular,
+            days_requested: regular.length,
+            observations: obs || null,
+            team_id: roleInfo?.team_id,
+            requested_by: user?.id ?? null,
+            status: 'pending',
+            is_short_notice: false,
+          }]
+        : []),
+    ];
+
+    const { error } = await supabase.from('leave_requests').insert(rowsToInsert);
 
     if (error) { toast.error(error.message || 'Erro ao solicitar folga.'); return; }
     const hasPast = leaveDates.some(d => d < getLocalTodayStr());
     toast.success(
-      hasPast
-        ? 'Pedido de folga retroativa enviado com sucesso!'
-        : isShortNotice
-          ? 'Pedido enviado para análise da coordenação!'
-          : 'Pedido de folga enviado com sucesso!'
+      rowsToInsert.length > 1
+        ? 'Pedido enviado! Dias no prazo e fora do prazo foram separados para análise.'
+        : hasPast
+          ? 'Pedido de folga retroativa enviado com sucesso!'
+          : isShortNotice
+            ? 'Pedido enviado para análise da coordenação!'
+            : 'Pedido de folga enviado com sucesso!'
     );
     setOpen(false);
     setInitialRequestDates([]);

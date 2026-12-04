@@ -6,6 +6,7 @@ import {
   findBlackout,
   findConflictingDates,
   getLocalTodayStr,
+  splitLeaveDatesByAdvance,
 } from '@/lib/leave-blackouts';
 import LeaveRequestForm from '@/components/leave/LeaveRequestForm';
 import LeaveCalendarView from '@/components/leave/LeaveCalendarView';
@@ -100,6 +101,14 @@ describe('Utilitários leave-blackouts', () => {
     expect(conflicts.map((c) => c.date)).toEqual(['2026-12-22', '2026-12-29']);
     expect(conflicts[0].period.reason).toBe('Recesso de Final de Ano');
   });
+
+  it('splitLeaveDatesByAdvance separa automaticamente dias fora do prazo (< hoje + 7) e dias normais (>= hoje + 7)', () => {
+    const ref = new Date(2026, 11, 4, 12, 0, 0); // 04/12/2026
+    const result = splitLeaveDatesByAdvance(['2026-12-11', '2026-12-04', '2026-12-10'], ref);
+    expect(result.minAdvanceDateStr).toBe('2026-12-11');
+    expect(result.shortNotice).toEqual(['2026-12-04', '2026-12-10']);
+    expect(result.regular).toEqual(['2026-12-11']);
+  });
 });
 
 describe('LeaveRequestForm com períodos bloqueados', () => {
@@ -147,6 +156,48 @@ describe('LeaveRequestForm com períodos bloqueados', () => {
     // Tentar clicar no dia bloqueado 20 não muda a quantidade selecionada
     fireEvent.click(blocked20);
     expect(screen.getByText(/2 dia\(s\) selecionado\(s\)/i)).toBeInTheDocument();
+  });
+
+  it('janela de 7 dias contando hoje pede justificativa (hoje + 6 pede justificativa, hoje + 7 normal)', () => {
+    const plus7 = new Date();
+    plus7.setDate(plus7.getDate() + 7);
+    const plus7Str = getLocalTodayStr(plus7);
+
+    const plus6 = new Date();
+    plus6.setDate(plus6.getDate() + 6);
+    const plus6Str = getLocalTodayStr(plus6);
+
+    const { rerender } = render(
+      <LeaveRequestForm
+        employees={employees}
+        categories={categories}
+        units={units}
+        getBalance={() => 5}
+        blackouts={[]}
+        initialDates={[plus7Str]}
+        onSubmit={vi.fn().mockResolvedValue(undefined)}
+        onCancel={() => {}}
+      />
+    );
+
+    // A partir do 8º dia (hoje + 7, ex.: dia 11 quando hoje é 04) é pedido normal sem justificativa
+    expect(screen.queryByText(/Solicitação com prazo reduzido/i)).not.toBeInTheDocument();
+
+    // O 7º dia contando hoje (hoje + 6, ex.: dia 10 quando hoje é 04) ainda exige justificativa
+    rerender(
+      <LeaveRequestForm
+        employees={employees}
+        categories={categories}
+        units={units}
+        getBalance={() => 5}
+        blackouts={[]}
+        initialDates={[plus6Str]}
+        onSubmit={vi.fn().mockResolvedValue(undefined)}
+        onCancel={() => {}}
+      />
+    );
+
+    expect(screen.getByText(/Solicitação com prazo reduzido/i)).toBeInTheDocument();
   });
 });
 
