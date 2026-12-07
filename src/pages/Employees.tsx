@@ -8,7 +8,8 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogTrigger } from '@/components/ui/dialog';
 import { Plus, Users, Pencil, Search, LayoutGrid, List, Trash2, Eye, Phone, MapPin, Wallet, AlertTriangle, CalendarPlus, KeyRound, QrCode, Printer } from 'lucide-react';
-import { cn } from '@/lib/utils';
+import { cn, normalizeSearchText, scoreSearchQuery } from '@/lib/utils';
+import { fetchAllTeamCredits } from '@/lib/fetch-credits';
 import { Badge } from '@/components/ui/badge';
 import { Textarea } from '@/components/ui/textarea';
 import EmployeeDetailDialog from '@/components/EmployeeDetailDialog';
@@ -99,11 +100,11 @@ export default function Employees() {
       employeesQuery = employeesQuery.eq('unit_id', roleInfo.unit_id);
     }
 
-    const [e, c, u, cr] = await Promise.all([
+    const [e, c, u, allCredits] = await Promise.all([
       employeesQuery,
       supabase.from('categories').select('id, name, color').eq('active', true).eq('team_id', teamId),
       supabase.from('units').select('id, name').eq('active', true).eq('team_id', teamId),
-      supabase.from('leave_credits').select('employee_id, amount').eq('team_id', teamId),
+      fetchAllTeamCredits(teamId),
     ]);
     
     let fetchedCategories = c.data ?? [];
@@ -115,7 +116,7 @@ export default function Employees() {
     setEmployees(e.data ?? []);
     setCategories(fetchedCategories);
     setUnits(u.data ?? []);
-    setCredits(cr.data ?? []);
+    setCredits(allCredits);
   };
 
   useEffect(() => { load(); }, []);
@@ -174,24 +175,32 @@ export default function Employees() {
 
   const handleAdd = async (ev: React.FormEvent) => {
     ev.preventDefault();
-    if (!name.trim() || isSubmitting) return;
+    const cleanName = name.trim().replace(/\s+/g, ' ').toLocaleUpperCase('pt-BR');
+    if (!cleanName || isSubmitting) return;
     if (!roleInfo?.team_id) {
       toast.error('Permissões ainda não carregadas. Recarregue a página e tente novamente.');
       return;
     }
+
+    const normNew = normalizeSearchText(cleanName);
+    const duplicate = employees.find(e => normalizeSearchText(e.name) === normNew);
+    if (duplicate) {
+      toast.error(`Profissional já cadastrado: "${duplicate.name}" já está ativo (${getUnitName(duplicate.unit_id)}).`);
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const { error } = await supabase.from('employees').insert({
-        name: name.trim(),
+        name: cleanName,
         phone: phone.trim() || null,
         category_id: categoryId || null,
         unit_id: isManager ? (roleInfo.unit_id ?? null) : (unitId || null),
         team_id: roleInfo.team_id,
       });
       if (error) { toast.error(error.message || 'Erro ao cadastrar funcionário.'); return; }
-      const addedName = name.trim();
       setOpen(false);
-      toast.success(`Profissional "${addedName}" cadastrado com sucesso!`);
+      toast.success(`Profissional "${cleanName}" cadastrado com sucesso!`);
       setName(''); setPhone(''); setCategoryId(''); setUnitId(''); load();
     } finally {
       setIsSubmitting(false);
@@ -204,18 +213,26 @@ export default function Employees() {
 
   const handleEdit = async (ev: React.FormEvent) => {
     ev.preventDefault();
-    if (!editEmp || !name.trim() || isSubmitting) return;
+    const cleanName = name.trim().replace(/\s+/g, ' ').toLocaleUpperCase('pt-BR');
+    if (!editEmp || !cleanName || isSubmitting) return;
+
+    const normNew = normalizeSearchText(cleanName);
+    const duplicate = employees.find(e => e.id !== editEmp.id && normalizeSearchText(e.name) === normNew);
+    if (duplicate) {
+      toast.error(`Profissional já cadastrado: "${duplicate.name}" já está ativo (${getUnitName(duplicate.unit_id)}).`);
+      return;
+    }
+
     setIsSubmitting(true);
     try {
-      const updateData: any = { name: name.trim(), phone: phone.trim() || null };
+      const updateData: any = { name: cleanName, phone: phone.trim() || null };
       if (isAdmin || isChief) { updateData.category_id = categoryId || null; updateData.unit_id = unitId || null; }
       const { error } = await supabase.from('employees').update(updateData).eq('id', editEmp.id);
-      if (error) { toast.error('Erro ao atualizar funcionário.'); return; }
+      if (error) { toast.error(error.message || 'Erro ao atualizar funcionário.'); return; }
 
       // Se a unidade mudou, registrar em transfer_history
       const newUnitId = unitId || null;
       const oldUnitId = editEmp.unit_id || null;
-      const updatedName = name.trim();
       setEditOpen(false);
       if (newUnitId !== oldUnitId && (isAdmin || isChief)) {
         const { data: { user: currentUser } } = await supabase.auth.getUser();
@@ -226,9 +243,9 @@ export default function Employees() {
           team_id: roleInfo?.team_id,
           transferred_by: currentUser?.id ?? null,
         });
-        toast.success(`Profissional "${updatedName}" atualizado e transferência registrada!`);
+        toast.success(`Profissional "${cleanName}" atualizado e transferência registrada!`);
       } else {
-        toast.success(`Profissional "${updatedName}" atualizado com sucesso!`);
+        toast.success(`Profissional "${cleanName}" atualizado com sucesso!`);
       }
       setEditEmp(null); setName(''); setPhone(''); setCategoryId(''); setUnitId(''); load();
     } finally {
@@ -273,12 +290,31 @@ export default function Employees() {
   const getCat = (id: string | null) => categories.find(c => c.id === id);
   const getUnitName = (id: string | null) => units.find(u => u.id === id)?.name ?? '—';
 
-  const filtered = employees.filter(e => {
-    if (search && !e.name.toLowerCase().includes(search.toLowerCase())) return false;
-    if (filterCat !== 'all' && e.category_id !== filterCat) return false;
-    if (filterUnit !== 'all' && e.unit_id !== filterUnit) return false;
-    return true;
-  });
+  const filtered = useMemo(() => {
+    const hasQuery = search.trim().length > 0;
+    const scored = employees
+      .filter(e => {
+        if (filterCat !== 'all' && e.category_id !== filterCat) return false;
+        if (filterUnit !== 'all' && e.unit_id !== filterUnit) return false;
+        return true;
+      })
+      .map(e => ({
+        emp: e,
+        score: hasQuery
+          ? scoreSearchQuery(search, e.name, [
+              categories.find(c => c.id === e.category_id)?.name,
+              e.unit_id ? units.find(u => u.id === e.unit_id)?.name : null,
+              e.phone,
+            ])
+          : 1,
+      }))
+      .filter(item => item.score > 0);
+
+    if (hasQuery) {
+      scored.sort((a, b) => b.score - a.score || a.emp.name.localeCompare(b.emp.name, 'pt-BR'));
+    }
+    return scored.map(item => item.emp);
+  }, [employees, search, filterCat, filterUnit, categories, units]);
 
   const roleDescription = isRH ? 'Visualização de todos os profissionais'
     : isChief ? 'Profissionais da sua categoria'
@@ -580,7 +616,7 @@ export default function Employees() {
               <DialogContent>
                 <DialogHeader><DialogTitle>Cadastrar Profissional</DialogTitle><DialogDescription>Adicione um novo profissional ao sistema.</DialogDescription></DialogHeader>
                 <form onSubmit={handleAdd} className="space-y-4">
-                  <div className="space-y-1.5"><Label>Nome</Label><Input value={name} onChange={e => setName(e.target.value)} required /></div>
+                  <div className="space-y-1.5"><Label>Nome</Label><Input value={name} onChange={e => setName(e.target.value)} className="uppercase" required /></div>
                   <div className="space-y-1.5"><Label>WhatsApp (Opcional)</Label><Input type="tel" placeholder="(00) 90000-0000" value={phone} onChange={e => setPhone(e.target.value)} /></div>
                   <div className="space-y-1.5">
                     <Label>Categoria</Label>
@@ -645,7 +681,7 @@ export default function Employees() {
         <DialogContent>
           <DialogHeader><DialogTitle>Editar Profissional</DialogTitle><DialogDescription>Atualize os dados do profissional.</DialogDescription></DialogHeader>
           <form onSubmit={handleEdit} className="space-y-4">
-            <div className="space-y-1.5"><Label>Nome</Label><Input value={name} onChange={e => setName(e.target.value)} required /></div>
+            <div className="space-y-1.5"><Label>Nome</Label><Input value={name} onChange={e => setName(e.target.value)} className="uppercase" required /></div>
             <div className="space-y-1.5"><Label>WhatsApp (Opcional)</Label><Input type="tel" placeholder="(00) 90000-0000" value={phone} onChange={e => setPhone(e.target.value)} /></div>
             {(isAdmin || isRH) && (
               <div className="space-y-1.5">

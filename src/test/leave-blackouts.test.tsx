@@ -11,7 +11,13 @@ import {
 import LeaveRequestForm from '@/components/leave/LeaveRequestForm';
 import LeaveCalendarView from '@/components/leave/LeaveCalendarView';
 import BlackoutPeriodsDialog from '@/components/leave/BlackoutPeriodsDialog';
-import { getReadableCategoryColor, getCategoryChipStyle } from '@/lib/utils';
+import {
+  getReadableCategoryColor,
+  getCategoryChipStyle,
+  normalizeSearchText,
+  matchesSearchQuery,
+  scoreSearchQuery,
+} from '@/lib/utils';
 
 // Polyfills necessários para Radix UI / cmdk em jsdom
 beforeEach(() => {
@@ -131,16 +137,16 @@ describe('LeaveRequestForm com períodos bloqueados', () => {
     // Exibe aviso do período bloqueado no mês de dezembro/2026
     expect(screen.getByText(/Recesso de Final de Ano/i)).toBeInTheDocument();
 
-    // Dias bloqueados (ex.: 20 e 25) devem estar desabilitados no calendário
+    // Dias bloqueados (ex.: 20 e 25) devem estar marcados como aria-disabled no calendário
     const blocked20 = screen.getByRole('button', { name: '20' });
     const blocked25 = screen.getByRole('button', { name: '25' });
-    expect(blocked20).toBeDisabled();
-    expect(blocked25).toBeDisabled();
+    expect(blocked20).toHaveAttribute('aria-disabled', 'true');
+    expect(blocked25).toHaveAttribute('aria-disabled', 'true');
     expect(blocked20).toHaveAttribute('title', expect.stringContaining('Recesso de Final de Ano'));
 
-    // Dia livre dentro de período inativo (11) deve permanecer clicável
+    // Dia livre dentro de período inativo (11) deve permanecer clicável sem aria-disabled
     const free11 = screen.getByRole('button', { name: '11' });
-    expect(free11).not.toBeDisabled();
+    expect(free11).not.toHaveAttribute('aria-disabled');
 
     // Selecionar profissional no combobox para habilitar seleção e conferir contagem
     const combobox = screen.getByRole('combobox');
@@ -156,6 +162,29 @@ describe('LeaveRequestForm com períodos bloqueados', () => {
     // Tentar clicar no dia bloqueado 20 não muda a quantidade selecionada
     fireEvent.click(blocked20);
     expect(screen.getByText(/2 dia\(s\) selecionado\(s\)/i)).toBeInTheDocument();
+  });
+
+  it('abre o seletor ao clicar em um dia sem profissional escolhido e alerta quando saldo é zero', async () => {
+    render(
+      <LeaveRequestForm
+        employees={employees}
+        categories={categories}
+        units={units}
+        getBalance={(id) => (id === 'emp-1' ? 0 : 2)}
+        blackouts={[]}
+        onSubmit={vi.fn().mockResolvedValue(undefined)}
+        onCancel={() => {}}
+      />
+    );
+
+    // Clicar em um dia antes de selecionar profissional abre o combobox automaticamente
+    const day15 = screen.getByRole('button', { name: '15' });
+    fireEvent.click(day15);
+    expect(await screen.findByPlaceholderText('Digite o nome do profissional...')).toBeInTheDocument();
+
+    // Seleciona profissional com saldo 0 -> exibe alerta claro de saldo insuficiente
+    fireEvent.click(await screen.findByText('MARIA SUELI DE OLIVEIRA'));
+    expect(screen.getByText(/saldo insuficiente/i)).toBeInTheDocument();
   });
 
   it('janela de 7 dias contando hoje pede justificativa (hoje + 6 pede justificativa, hoje + 7 normal)', () => {
@@ -309,6 +338,55 @@ describe('Utilitários de cor por categoria', () => {
     expect(style.backgroundColor).toBe('#64f2e120');
     expect(style.borderLeft).toBe('2px solid #64f2e1');
     expect(style.color).toBe(cyan);
+  });
+});
+
+describe('Pesquisa inteligente de profissionais (sem acentos, palavras salteadas e relevância)', () => {
+  it('encontra nomes com acento, espaços duplos, sobrenome salteado, unidade e telefone formatado', () => {
+    expect(normalizeSearchText('  Antônia   Araújo  Custódio ')).toBe('antonia araujo custodio');
+
+    // Sem acento + palavras salteadas
+    expect(matchesSearchQuery('antonia custodio', 'Antônia Maria Rodrigues Custódio')).toBe(true);
+    expect(matchesSearchQuery('maria sousa', 'Maria Aldenize Lima de Sousa')).toBe(true);
+
+    // Combinando primeiro nome + unidade
+    expect(matchesSearchQuery('sueli brasilia', 'MARIA SUELI DE OLIVEIRA', ['Enfermeiro', 'BRASILIA'])).toBe(true);
+
+    // Telefone com máscara vs apenas dígitos
+    expect(matchesSearchQuery('994062862', 'Maria Edinete', ['ACS', 'TATAJUBA', '(88) 9 9406-2862'])).toBe(true);
+
+    // Prioriza quem começa com o termo pesquisado
+    const startsScore = scoreSearchQuery('maria', 'Maria Sueli');
+    const middleScore = scoreSearchQuery('maria', 'Ana Maria');
+    expect(startsScore).toBeGreaterThan(middleScore);
+  });
+
+  it('filtra profissionais sem acento e por palavras salteadas dentro do combobox real (cmdk)', async () => {
+    const customEmployees = [
+      ...employees,
+      { id: 'emp-3', name: 'Antônia Araújo Custódio', category_id: 'cat-1', unit_id: 'unit-1' },
+    ];
+
+    render(
+      <LeaveRequestForm
+        employees={customEmployees}
+        categories={categories}
+        units={units}
+        getBalance={() => 5}
+        blackouts={[]}
+        onSubmit={vi.fn().mockResolvedValue(undefined)}
+        onCancel={() => {}}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('combobox'));
+    const searchInput = screen.getByPlaceholderText('Digite o nome do profissional...');
+
+    // Digita sem acento e pulando o nome do meio ("antonia custodio")
+    fireEvent.change(searchInput, { target: { value: 'antonia custodio' } });
+
+    expect(await screen.findByText('Antônia Araújo Custódio')).toBeInTheDocument();
+    expect(screen.queryByText('MARIA SUELI DE OLIVEIRA')).not.toBeInTheDocument();
   });
 });
 

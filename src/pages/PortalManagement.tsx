@@ -31,7 +31,7 @@ import {
   Clock,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { cn } from '@/lib/utils';
+import { cn, matchesSearchQuery } from '@/lib/utils';
 
 interface EmployeeCodeItem {
   employee_id: string;
@@ -236,13 +236,8 @@ export default function PortalManagement() {
   // Filtered Employees
   const filteredEmployees = useMemo(() => {
     return employees.filter(emp => {
-      if (search.trim()) {
-        const q = search.toLowerCase();
-        const matchesName = emp.employee_name.toLowerCase().includes(q);
-        const matchesCode = emp.code.toLowerCase().includes(q);
-        const matchesCat = (emp.category_name || '').toLowerCase().includes(q);
-        const matchesUnit = (emp.unit_name || '').toLowerCase().includes(q);
-        if (!matchesName && !matchesCode && !matchesCat && !matchesUnit) return false;
+      if (!matchesSearchQuery(search, emp.employee_name, [emp.code, emp.category_name, emp.unit_name])) {
+        return false;
       }
       if (filterUnit !== 'all' && emp.unit_id !== filterUnit) return false;
       if (filterCat !== 'all' && emp.category_id !== filterCat) return false;

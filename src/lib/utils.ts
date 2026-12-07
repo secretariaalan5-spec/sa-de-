@@ -52,3 +52,71 @@ export function getCategoryChipStyle(hex: string): {
   };
 }
 
+/**
+ * Normaliza texto para busca e comparação de nomes:
+ * remove acentos/diacríticos, converte para minúsculas e colapsa espaços múltiplos.
+ */
+export function normalizeSearchText(text: string | null | undefined): string {
+  if (!text) return '';
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Pontua a correspondência de uma consulta contra campos de um profissional (0 = não bate).
+ * Aceita múltiplas palavras fora de ordem, ignora acentos/espaços extras e compara dígitos de telefone.
+ */
+export function scoreSearchQuery(
+  query: string,
+  primaryName: string,
+  extraFields: (string | null | undefined)[] = []
+): number {
+  const normQuery = normalizeSearchText(query);
+  if (!normQuery) return 1;
+
+  const tokens = normQuery.split(' ').filter(Boolean);
+  const normName = normalizeSearchText(primaryName);
+  const digits = extraFields
+    .map((f) => (f ?? '').replace(/\D/g, ''))
+    .filter((d) => d.length >= 4)
+    .join(' ');
+  const fullHaystack = [
+    normName,
+    ...extraFields.map((f) => normalizeSearchText(f)),
+    digits,
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  for (const token of tokens) {
+    const tokenDigits = token.replace(/\D/g, '');
+    const matchedText = fullHaystack.includes(token);
+    const matchedDigits = tokenDigits.length >= 3 && digits.includes(tokenDigits);
+    if (!matchedText && !matchedDigits) {
+      return 0;
+    }
+  }
+
+  // Prioriza quem começa exatamente com o texto buscado, depois quem contém no nome principal
+  if (normName === normQuery) return 4;
+  if (normName.startsWith(normQuery)) return 3;
+  if (tokens.every((t) => normName.includes(t))) return 2;
+  return 1;
+}
+
+/**
+ * Verifica se todos os termos da busca batem com o nome ou campos auxiliares (sem acentos).
+ */
+export function matchesSearchQuery(
+  query: string,
+  primaryName: string,
+  extraFields: (string | null | undefined)[] = []
+): boolean {
+  return scoreSearchQuery(query, primaryName, extraFields) > 0;
+}
+
+

@@ -13,6 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Wallet, Search, TrendingDown, CalendarDays, Sparkles, Eye, Download, X, RefreshCw, Building2, FileText } from 'lucide-react';
 import EmployeeDetailDialog from '@/components/EmployeeDetailDialog';
 import ReportExportDialog from '@/components/reports/ReportExportDialog';
+import { matchesSearchQuery } from '@/lib/utils';
 
 interface Employee {
   id: string;
@@ -169,16 +170,10 @@ export default function BalancePanel() {
   // Atualização em tempo real caso haja nova escala, ajuste manual ou aprovação de folga
   useDataSubscription(['employees', 'leave_credits', 'categories', 'units'], load);
 
-  // Filtragem dos registros (busca por texto, unidade e categoria)
+  // Filtragem dos registros (busca por texto sem acentos, unidade e categoria)
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
     return rows.filter(r => {
-      const matchesSearch =
-        !q ||
-        r.employee.name.toLowerCase().includes(q) ||
-        r.categoryName.toLowerCase().includes(q) ||
-        r.unitName.toLowerCase().includes(q);
-
+      const matchesSearch = matchesSearchQuery(search, r.employee.name, [r.categoryName, r.unitName]);
       const matchesUnit = filterUnit === 'all' || r.employee.unit_id === filterUnit;
       const matchesCat = filterCat === 'all' || r.employee.category_id === filterCat;
 

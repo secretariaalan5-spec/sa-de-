@@ -14,6 +14,7 @@ import BlackoutPeriodsDialog from '@/components/leave/BlackoutPeriodsDialog';
 import LeaveCalendarView from '@/components/leave/LeaveCalendarView';
 import { ResponsiveDialog } from '@/components/ui/responsive-dialog';
 import { BlackoutPeriod, findBlackout, findConflictingDates, getLocalTodayStr, splitLeaveDatesByAdvance } from '@/lib/leave-blackouts';
+import { fetchAllTeamCredits } from '@/lib/fetch-credits';
 
 interface LeaveReq {
   id: string;
@@ -101,11 +102,11 @@ export default function LeaveRequests() {
       employeesQuery = employeesQuery.eq('unit_id', roleInfo.unit_id);
     }
 
-    const [r, e, s, c, p, cats, us, bl] = await Promise.all([
-      supabase.from('leave_requests').select('*').eq('team_id', teamId).order('created_at', { ascending: false }).limit(300),
+    const [r, e, s, allCredits, p, cats, us, bl] = await Promise.all([
+      supabase.from('leave_requests').select('*').eq('team_id', teamId).order('created_at', { ascending: false }).limit(500),
       employeesQuery,
-      supabase.from('schedules').select('employee_id, date').eq('team_id', teamId).limit(500),
-      supabase.from('leave_credits').select('employee_id, amount').eq('team_id', teamId),
+      supabase.from('schedules').select('employee_id, date').eq('team_id', teamId).limit(1000),
+      fetchAllTeamCredits(teamId),
       supabase.from('profiles').select('user_id, display_name'),
       supabase.from('categories').select('id, name, color').eq('team_id', teamId),
       supabase.from('units').select('id, name').eq('team_id', teamId),
@@ -115,7 +116,7 @@ export default function LeaveRequests() {
     setRequests(r.data ?? []);
     setEmployees(e.data ?? []);
     setSchedules(s.data ?? []);
-    setCredits(c.data ?? []);
+    setCredits(allCredits);
     setProfiles(p.data ?? []);
     setCategories(cats.data ?? []);
     setUnits(us.data ?? []);

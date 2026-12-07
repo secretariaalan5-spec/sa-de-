@@ -10,7 +10,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
 import { Plus, CalendarDays, Trash2, ChevronLeft, ChevronRight, List, LayoutGrid, Sun, Moon, TrendingUp, Star, User, MapPin, Tag, Wallet, Check, ChevronsUpDown } from 'lucide-react';
-import { cn, getCategoryChipStyle } from '@/lib/utils';
+import { cn, getCategoryChipStyle, scoreSearchQuery } from '@/lib/utils';
+import { fetchAllTeamCredits } from '@/lib/fetch-credits';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Input } from '@/components/ui/input';
 
@@ -68,17 +69,16 @@ export default function Schedules() {
     const employeesQuery = supabase.from('employees').select('id, name, category_id, unit_id, active').eq('team_id', teamId).order('name');
     const unitsQuery = supabase.from('units').select('id, name').eq('team_id', teamId);
     const categoriesQuery = supabase.from('categories').select('id, name, color').eq('team_id', teamId);
-    const creditsQuery = supabase.from('leave_credits').select('employee_id, amount').eq('team_id', teamId);
     const lrQuery = supabase.from('leave_requests').select('employee_id, leave_dates').eq('team_id', teamId).eq('status', 'approved').limit(200);
     const pendingLrQuery = supabase.from('leave_requests').select('employee_id, leave_dates').eq('team_id', teamId).eq('status', 'pending').limit(200);
     const holidaysQuery = supabase.from('holidays').select('id, date, name').eq('team_id', teamId).order('date');
 
-    const [s, e, u, cat, cred, lr, pendingLr, h] = await Promise.all([
+    const [s, e, u, cat, allCredits, lr, pendingLr, h] = await Promise.all([
       schedulesQuery,
       employeesQuery,
       unitsQuery,
       categoriesQuery,
-      creditsQuery,
+      fetchAllTeamCredits(teamId),
       lrQuery,
       pendingLrQuery,
       holidaysQuery
@@ -87,7 +87,7 @@ export default function Schedules() {
     setEmployees(e.data ?? []);
     setUnits(u.data ?? []);
     setCategories(cat.data ?? []);
-    setCredits(cred.data ?? []);
+    setCredits(allCredits);
     setHolidays(h.data ?? []);
 
     // Build a map of employee_id -> approved + pending leave dates
@@ -744,7 +744,12 @@ export default function Schedules() {
                   </Button>
                 </PopoverTrigger>
                 <PopoverContent className="w-[var(--radix-popover-trigger-width)] p-0" align="start">
-                  <Command>
+                  <Command
+                    filter={(val, q) => {
+                      const [empName, extra] = val.split(' || ');
+                      return scoreSearchQuery(q, empName, [extra]);
+                    }}
+                  >
                     <CommandInput placeholder="Digite o nome do profissional..." />
                     <CommandList 
                       className="max-h-[350px] overflow-y-auto"
@@ -761,7 +766,7 @@ export default function Schedules() {
                           return (
                             <CommandItem
                               key={e.id}
-                              value={`${e.name} ${cat} ${unit}`}
+                              value={`${e.name} || ${cat} ${unit} || ${e.id}`}
                               onSelect={() => {
                                 setEmpId(e.id);
                                 setSelectedDates([]);

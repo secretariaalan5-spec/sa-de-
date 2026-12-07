@@ -7,7 +7,8 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover';
 import { Command, CommandInput, CommandList, CommandEmpty, CommandGroup, CommandItem } from '@/components/ui/command';
 import { ChevronLeft, ChevronRight, AlertTriangle, Check, ChevronsUpDown, MapPin, Tag, Lock } from 'lucide-react';
-import { cn } from '@/lib/utils';
+import { toast } from 'sonner';
+import { cn, scoreSearchQuery } from '@/lib/utils';
 import { BlackoutPeriod, findBlackout, getLocalTodayStr } from '@/lib/leave-blackouts';
 
 interface Employee {
@@ -102,6 +103,7 @@ export default function LeaveRequestForm({ employees, categories, units, getBala
   const isUnderMinAdvance = (day: number) => getDateStr(day) < minAdvanceDateStr;
   
   const balance = empId ? getBalance(empId) : 0;
+  const maxSelectableDays = empId ? Math.max(0, Math.floor(balance)) : 0;
 
   const getUnitName = (unitId: string | null) => unitId ? (units.find(u => u.id === unitId)?.name ?? '') : '';
   const getCategoryName = (catId: string | null) => catId ? (categories.find(c => c.id === catId)?.name ?? '') : '';
@@ -109,19 +111,34 @@ export default function LeaveRequestForm({ employees, categories, units, getBala
 
   const handleDayClick = (day: number) => {
     const dateStr = getDateStr(day);
-    if (findBlackout(blackouts, dateStr)) return;
-    
-    setSelectedDates(prev => {
-      if (prev.includes(dateStr)) {
-        return prev.filter(d => d !== dateStr);
-      } else {
-        if (prev.length >= balance) {
-          // Bloquear clique na interface para respeitar o saldo
-          return prev;
-        }
-        return [...prev, dateStr].sort();
-      }
-    });
+    const blocked = findBlackout(blackouts, dateStr);
+    if (blocked) {
+      toast.error(`Dia bloqueado (${blocked.reason}): folgas indisponíveis neste período.`);
+      return;
+    }
+
+    if (!empId) {
+      toast.warning('Selecione primeiro o profissional acima para escolher os dias da folga.');
+      setOpenCombobox(true);
+      return;
+    }
+
+    if (selectedDates.includes(dateStr)) {
+      setSelectedDates(prev => prev.filter(d => d !== dateStr));
+      return;
+    }
+
+    if (maxSelectableDays <= 0) {
+      toast.error('Este profissional não possui saldo de créditos disponível para solicitar folga.');
+      return;
+    }
+
+    if (selectedDates.length >= maxSelectableDays) {
+      toast.warning(`Limite do saldo atingido: este profissional possui ${maxSelectableDays} dia(s) disponível(is).`);
+      return;
+    }
+
+    setSelectedDates(prev => [...prev, dateStr].sort());
   };
 
   // Check if any selected date is in the past (retroactive)
@@ -174,7 +191,12 @@ export default function LeaveRequestForm({ employees, categories, units, getBala
             </Button>
           </PopoverTrigger>
           <PopoverContent className="w-[var(--radix-popover-trigger-width)] p-0" align="start">
-            <Command>
+            <Command
+              filter={(val, q) => {
+                const [empName, extra] = val.split(' || ');
+                return scoreSearchQuery(q, empName, [extra]);
+              }}
+            >
               <CommandInput placeholder="Digite o nome do profissional..." />
               <CommandList 
                 className="max-h-[350px] overflow-y-auto"
@@ -188,10 +210,12 @@ export default function LeaveRequestForm({ employees, categories, units, getBala
                     const cat = getCategoryName(e.category_id);
                     const catColor = getCategoryColor(e.category_id);
                     const initials = e.name.split(' ').slice(0, 2).map(w => w[0]).join('').toUpperCase();
+                    const empBal = getBalance(e.id);
+                    const empBalFmt = empBal % 1 === 0 ? empBal : empBal.toFixed(1).replace('.', ',');
                     return (
                       <CommandItem
                         key={e.id}
-                        value={`${e.name} ${cat} ${unit}`}
+                        value={`${e.name} || ${cat} ${unit} || ${e.id}`}
                         onSelect={() => {
                           const nextBal = getBalance(e.id);
                           if (!empId && initialDates.length > 0) {
@@ -238,6 +262,14 @@ export default function LeaveRequestForm({ employees, categories, units, getBala
                                 <MapPin size={12} /> {unit}
                               </span>
                             )}
+                            <span
+                              className={cn(
+                                'whitespace-nowrap font-semibold',
+                                empBal >= 1 ? 'text-emerald-600 dark:text-emerald-400' : 'text-muted-foreground'
+                              )}
+                            >
+                              • Saldo: {empBalFmt}
+                            </span>
                           </div>
                         </div>
                         {/* Check icon if selected */}
@@ -265,57 +297,72 @@ export default function LeaveRequestForm({ employees, categories, units, getBala
         const catColor = getCategoryColor(emp.category_id);
         const initials = emp.name.split(' ').slice(0, 2).map(w => w[0]).join('').toUpperCase();
         return (
-          <div 
-            className="flex items-start gap-3 rounded-xl p-3 transition-colors"
-            style={{ backgroundColor: `${catColor}15` }}
-          >
-            {/* Avatar */}
+          <div className="space-y-2">
             <div 
-              className="w-10 h-10 rounded-full flex items-center justify-center shrink-0 font-bold text-sm bg-background/60 border"
-              style={{ borderColor: catColor, color: catColor }}
+              className="flex items-start gap-3 rounded-xl p-3 transition-colors"
+              style={{ backgroundColor: `${catColor}15` }}
             >
-              {initials}
-            </div>
-            <div className="flex-1 min-w-0">
-              <p className="font-semibold text-sm truncate">{emp.name}</p>
-              <div className="flex flex-wrap gap-1.5 mt-1">
-                {cat && (
-                  <span 
-                    className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full font-medium border bg-background/50"
-                    style={{ borderColor: catColor, color: catColor }}
-                  >
-                    <Tag size={10} /> {cat}
+              {/* Avatar */}
+              <div 
+                className="w-10 h-10 rounded-full flex items-center justify-center shrink-0 font-bold text-sm bg-background/60 border"
+                style={{ borderColor: catColor, color: catColor }}
+              >
+                {initials}
+              </div>
+              <div className="flex-1 min-w-0">
+                <p className="font-semibold text-sm truncate">{emp.name}</p>
+                <div className="flex flex-wrap gap-1.5 mt-1">
+                  {cat && (
+                    <span 
+                      className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full font-medium border bg-background/50"
+                      style={{ borderColor: catColor, color: catColor }}
+                    >
+                      <Tag size={10} /> {cat}
+                    </span>
+                  )}
+                  {unit && (
+                    <span className="inline-flex items-center gap-1 text-[11px] bg-background/50 text-muted-foreground px-2 py-0.5 rounded-full border border-border font-medium">
+                      <MapPin size={10} /> {unit}
+                    </span>
+                  )}
+                </div>
+              </div>
+              {/* Stats */}
+              <div className="flex gap-3 shrink-0 text-center items-center h-10">
+                <div className="flex flex-col items-center justify-center h-full">
+                  <span className={cn('text-base font-bold leading-none', balance >= 1 ? 'text-emerald-600' : balance < 0 ? 'text-destructive' : 'text-amber-600')}>
+                    {balance % 1 === 0 ? balance : balance.toFixed(1)}
                   </span>
-                )}
-                {unit && (
-                  <span className="inline-flex items-center gap-1 text-[11px] bg-background/50 text-muted-foreground px-2 py-0.5 rounded-full border border-border font-medium">
-                    <MapPin size={10} /> {unit}
-                  </span>
-                )}
+                  <span className="text-[10px] text-muted-foreground mt-0.5 whitespace-nowrap">saldo</span>
+                </div>
               </div>
             </div>
-            {/* Stats */}
-            <div className="flex gap-3 shrink-0 text-center items-center h-10">
-              <div className="flex flex-col items-center justify-center h-full">
-                <span className={cn('text-base font-bold leading-none', balance > 0 ? 'text-emerald-600' : balance < 0 ? 'text-destructive' : 'text-muted-foreground')}>
-                  {balance % 1 === 0 ? balance : balance.toFixed(1)}
+
+            {maxSelectableDays <= 0 && (
+              <div className="flex items-start gap-2 rounded-xl bg-amber-500/10 border border-amber-500/25 p-2.5 text-xs text-amber-800 dark:text-amber-300">
+                <AlertTriangle size={14} className="shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                <span>
+                  Este profissional está com <b>saldo insuficiente ({balance % 1 === 0 ? balance : balance.toFixed(1).replace('.', ',')})</b> para solicitar folga. É necessário ter ao menos <b>1 crédito</b> lançado em Escalas.
                 </span>
-                <span className="text-[10px] text-muted-foreground mt-0.5 whitespace-nowrap">saldo</span>
               </div>
-            </div>
+            )}
           </div>
         );
       })()}
 
       {/* Calendar date range picker */}
-      <div className="space-y-2">
+      <div className="space-y-2" data-vaul-no-drag>
         <Label>Período da folga</Label>
         <p className="text-xs text-muted-foreground">
-          Clique nos dias desejados. Clique novamente para desmarcar.
+          {!empId
+            ? 'Selecione o profissional acima e depois clique nos dias desejados.'
+            : maxSelectableDays <= 0
+              ? 'Sem saldo disponível para selecionar dias.'
+              : 'Clique nos dias desejados. Clique novamente para desmarcar.'}
           {selectedDates.length > 0 && <span className="block mt-1 font-medium">{selectedDates.length} dia(s) selecionado(s)</span>}
         </p>
 
-        <div className="bg-muted/30 rounded-xl p-3 border border-border">
+        <div className="bg-muted/30 rounded-xl p-3 border border-border" data-vaul-no-drag>
           <div className="flex items-center justify-between mb-3">
             <Button type="button" variant="ghost" size="icon" className="h-7 w-7" onClick={() => setCurrentDate(new Date(year, month - 1, 1))}>
               <ChevronLeft size={14} />
@@ -326,7 +373,7 @@ export default function LeaveRequestForm({ employees, categories, units, getBala
             </Button>
           </div>
 
-          <div className="calendar-grid grid grid-cols-7 gap-1">
+          <div className="calendar-grid grid grid-cols-7 gap-1" data-vaul-no-drag>
             {weekDays.map(d => (
               <div key={d} className="text-center text-[10px] font-semibold text-muted-foreground py-1">{d}</div>
             ))}
@@ -342,8 +389,8 @@ export default function LeaveRequestForm({ employees, categories, units, getBala
                   <button
                     key={day}
                     type="button"
-                    disabled
                     aria-disabled="true"
+                    onClick={() => handleDayClick(day)}
                     className="h-9 rounded-md text-sm font-medium relative cursor-not-allowed bg-rose-500/10 text-rose-400 dark:text-rose-500/70 line-through border border-rose-500/20"
                     title={`${day} — bloqueado: ${blocked.reason}`}
                   >
